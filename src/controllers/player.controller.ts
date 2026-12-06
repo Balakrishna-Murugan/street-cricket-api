@@ -32,11 +32,21 @@ export const playerController = {
         }
       }
 
-      // Prevent duplicate player names per user (allow same name across different users)
+      // Player names share a global namespace; account-only login records are excluded.
       if (req.body.name && req.user && req.user._id) {
-        const existingPlayer = await Player.findOne({ name: req.body.name.trim(), createdBy: req.user._id });
+        req.body.name = req.body.name.trim();
+        const normalizedName = req.body.name.toLowerCase();
+        const existingPlayer = await Player.findOne({
+          isAccountOnly: { $ne: true },
+          $expr: {
+            $eq: [
+              { $toLower: { $trim: { input: { $ifNull: ['$name', ''] } } } },
+              normalizedName
+            ]
+          }
+        });
         if (existingPlayer) {
-          return res.status(400).json({ message: 'Player name already exists for this user' });
+          return res.status(400).json({ message: 'A player with this name already exists. Please choose a different name.' });
         }
       }
 
@@ -52,11 +62,18 @@ export const playerController = {
     try {
       const { userId } = req.query;
   let players: any[] = [];
-      if (req.user && (req.user.userRole === 'admin' || req.user.userRole === 'superadmin')) {
+      if (req.user?.userRole === 'superadmin') {
+        // Superadmins manage access for account-only records from the Players screen.
         players = await Player.find().populate('teams', 'name');
+      } else if (req.user?.userRole === 'admin') {
+        // Admins can view cricket players, but account-only users remain superadmin-only.
+        players = await Player.find({ isAccountOnly: { $ne: true } }).populate('teams', 'name');
       } else if (req.user && req.user._id) {
-        // Only return players created by this user
-        players = await Player.find({ createdBy: req.user._id }).populate('teams', 'name');
+        // Only return this user's cricket players, excluding login-only accounts.
+        players = await Player.find({
+          createdBy: req.user._id,
+          isAccountOnly: { $ne: true }
+        }).populate('teams', 'name');
       } else {
         players = [];
       }
@@ -131,6 +148,29 @@ export const playerController = {
         if (!(req.user && (existing as any).createdBy && (existing as any).createdBy.toString() === req.user._id.toString())) {
           return res.status(403).json({ message: 'Access denied' });
         }
+      }
+
+      if (typeof req.body.name === 'string') {
+        const nextName = req.body.name.trim();
+        if (!nextName) {
+          return res.status(400).json({ message: 'Player name is required' });
+        }
+        if (nextName.toLowerCase() !== existing.name.trim().toLowerCase()) {
+          const duplicatePlayer = await Player.findOne({
+            _id: { $ne: existing._id },
+            isAccountOnly: { $ne: true },
+            $expr: {
+              $eq: [
+                { $toLower: { $trim: { input: { $ifNull: ['$name', ''] } } } },
+                nextName.toLowerCase()
+              ]
+            }
+          });
+          if (duplicatePlayer) {
+            return res.status(400).json({ message: 'A player with this name already exists. Please choose a different name.' });
+          }
+        }
+        req.body.name = nextName;
       }
 
       const player = await Player.findByIdAndUpdate(
