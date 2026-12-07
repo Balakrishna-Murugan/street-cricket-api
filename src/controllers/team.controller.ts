@@ -43,11 +43,20 @@ export const teamController = {
         }
       }
 
-      // Prevent duplicate team names per user (allow same name across different users)
+      // Team names share a global namespace, even though normal users only see their own teams.
       if (teamData.name && req.user && req.user._id) {
-        const existingTeam = await Team.findOne({ name: teamData.name.trim(), createdBy: req.user._id });
+        teamData.name = teamData.name.trim();
+        const normalizedName = teamData.name.toLowerCase();
+        const existingTeam = await Team.findOne({
+          $expr: {
+            $eq: [
+              { $toLower: { $trim: { input: { $ifNull: ['$name', ''] } } } },
+              normalizedName
+            ]
+          }
+        });
         if (existingTeam) {
-          return res.status(400).json({ message: 'Team name already exists for this user' });
+          return res.status(400).json({ message: 'A team with this name already exists. Please choose a different name.' });
         }
       }
 
@@ -187,6 +196,28 @@ export const teamController = {
         if (!(req.user && (existing as any).createdBy && (existing as any).createdBy.toString() === req.user._id.toString())) {
           return res.status(403).json({ message: 'Access denied' });
         }
+      }
+
+      if (typeof updateData.name === 'string') {
+        const nextName = updateData.name.trim();
+        if (!nextName) {
+          return res.status(400).json({ message: 'Team name is required' });
+        }
+        if (nextName.toLowerCase() !== existing.name.trim().toLowerCase()) {
+          const duplicateTeam = await Team.findOne({
+            _id: { $ne: existing._id },
+            $expr: {
+              $eq: [
+                { $toLower: { $trim: { input: { $ifNull: ['$name', ''] } } } },
+                nextName.toLowerCase()
+              ]
+            }
+          });
+          if (duplicateTeam) {
+            return res.status(400).json({ message: 'A team with this name already exists. Please choose a different name.' });
+          }
+        }
+        updateData.name = nextName;
       }
 
       const team = await Team.findByIdAndUpdate(

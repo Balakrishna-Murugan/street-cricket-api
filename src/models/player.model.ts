@@ -13,6 +13,7 @@ export interface IPlayer {
   password?: string;
   email?: string;
   isGuest?: boolean;
+  isAccountOnly?: boolean;
   userRole?: 'player' | 'admin' | 'superadmin' | 'viewer';
   // Guest limitations
   guestLimitations?: {
@@ -68,6 +69,10 @@ const playerSchema = new mongoose.Schema<IPlayer>({
     lowercase: true
   },
   isGuest: {
+    type: Boolean,
+    default: false
+  },
+  isAccountOnly: {
     type: Boolean,
     default: false
   },

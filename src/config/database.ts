@@ -1,12 +1,11 @@
 import mongoose from 'mongoose';
 
 export const getMongoUri = () => {
-  const mongoUri = process.env.MONGODB_URI;
-  if (!mongoUri) {
+  const configuredUri = process.env.MONGODB_URI?.trim();
+  if (!configuredUri) {
     throw new Error('MONGODB_URI is not configured');
   }
-
-  return mongoUri;
+  return configuredUri;
 };
 
 const connectDB = async () => {
