@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { Player } from '../models/player.model';
 import { Team } from '../models/team.model';
+import { MAX_TEAM_ROSTER_SIZE } from '../services/teamRosterService';
 
 export const creationLimitMiddleware = {
   // Ensure guest/viewer users cannot create more than limits
@@ -12,7 +13,7 @@ export const creationLimitMiddleware = {
       const role = user.userRole;
       if (role === 'guest' || role === 'viewer') {
         const count = await Player.countDocuments({ createdBy: user._id });
-        const limit = 12;
+        const limit = MAX_TEAM_ROSTER_SIZE;
         if (count >= limit) {
           return res.status(403).json({ message: 'Guest/viewer users can create up to 12 players', limit, currentCount: count });
         }

@@ -1,59 +1,52 @@
 import { Request, Response } from 'express';
 import { Player } from '../models/player.model';
 import { Match } from '../models/match.model';
+import { Team } from '../models/team.model';
+import { MAX_TEAM_ROSTER_SIZE, setPlayerTeam, RosterValidationError, withOptionalTransaction } from '../services/teamRosterService';
 
 export const playerController = {
   // Create a new player
   create: async (req: Request, res: Response) => {
     try {
-      // Attach createdBy from authenticated user if available
-      if (req.user && req.user._id) {
-        req.body.createdBy = req.user._id;
-      }
+      const body = req.body || {};
 
-      // Enforce creation limits for non-admin users: max 6 players per user
+      // Allow an account to create a full 15-player roster.
       const creatorRole = req.user?.userRole;
       const isAdmin = creatorRole === 'admin' || creatorRole === 'superadmin';
       if (!isAdmin) {
         // Total players created by this user
         const existingCount = await Player.countDocuments({ createdBy: req.user._id });
-        const PLAYER_LIMIT = 6;
+        const PLAYER_LIMIT = MAX_TEAM_ROSTER_SIZE;
         if (existingCount >= PLAYER_LIMIT) {
           return res.status(403).json({ message: `Non-admin users can create up to ${PLAYER_LIMIT} players`, limit: PLAYER_LIMIT, currentCount: existingCount });
         }
 
-        // If a team is selected for this player, enforce per-user-per-team limit as well
-        const teamId = Array.isArray(req.body.teams) && req.body.teams.length > 0 ? (typeof req.body.teams[0] === 'string' ? req.body.teams[0] : req.body.teams[0]?._id) : null;
-        if (teamId) {
-          const teamCount = await Player.countDocuments({ createdBy: req.user._id, teams: teamId });
-          if (teamCount >= PLAYER_LIMIT) {
-            return res.status(403).json({ message: `You have reached the player creation limit (${PLAYER_LIMIT}) for the selected team`, limit: PLAYER_LIMIT, currentCount: teamCount });
-          }
-        }
       }
 
-      // Player names share a global namespace; account-only login records are excluded.
-      if (req.body.name && req.user && req.user._id) {
-        req.body.name = req.body.name.trim();
-        const normalizedName = req.body.name.toLowerCase();
-        const existingPlayer = await Player.findOne({
-          isAccountOnly: { $ne: true },
-          $expr: {
-            $eq: [
-              { $toLower: { $trim: { input: { $ifNull: ['$name', ''] } } } },
-              normalizedName
-            ]
-          }
-        });
+      // Prevent duplicate player names across accounts.
+      if (body.name) {
+        const normalizedName = String(body.name).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const existingPlayer = await Player.findOne({ name: { $regex: `^${normalizedName}$`, $options: 'i' }, isAccountOnly: { $ne: true } });
         if (existingPlayer) {
-          return res.status(400).json({ message: 'A player with this name already exists. Please choose a different name.' });
+          return res.status(409).json({ message: 'A player with this name already exists' });
         }
       }
 
-      const player = await Player.create(req.body);
-      res.status(201).json(player);
+      const teamId = Array.isArray(body.teams) && body.teams.length ? (typeof body.teams[0] === 'string' ? body.teams[0] : body.teams[0]?._id) : null;
+      if (Array.isArray(body.teams) && body.teams.length > 1) return res.status(400).json({ message: 'A player can only belong to one team' });
+      const player = await withOptionalTransaction(async session => {
+        const created = await Player.create([{
+          name: body.name, age: body.age, role: body.role,
+          battingStyle: body.battingStyle, bowlingStyle: body.bowlingStyle,
+          teams: [], createdBy: req.user._id, isAccountOnly: false, isGuest: false, userRole: 'player'
+        }], session ? { session } : undefined);
+        if (teamId) await setPlayerTeam(created[0]._id.toString(), teamId, req.user, session);
+        return created[0];
+      });
+      return res.status(201).json(player);
     } catch (error: any) {
-      res.status(400).json({ message: error.message || 'Error creating player' });
+      const status = error instanceof RosterValidationError ? error.status : 400;
+      return res.status(status).json({ message: error.message || 'Error creating player' });
     }
   },
 
@@ -62,18 +55,11 @@ export const playerController = {
     try {
       const { userId } = req.query;
   let players: any[] = [];
-      if (req.user?.userRole === 'superadmin') {
-        // Superadmins manage access for account-only records from the Players screen.
-        players = await Player.find().populate('teams', 'name');
-      } else if (req.user?.userRole === 'admin') {
-        // Admins can view cricket players, but account-only users remain superadmin-only.
-        players = await Player.find({ isAccountOnly: { $ne: true } }).populate('teams', 'name');
+      if (req.user && (req.user.userRole === 'admin' || req.user.userRole === 'superadmin')) {
+        players = await Player.find(req.user.userRole === 'superadmin' ? {} : { isAccountOnly: { $ne: true } }).populate('teams', 'name');
       } else if (req.user && req.user._id) {
-        // Only return this user's cricket players, excluding login-only accounts.
-        players = await Player.find({
-          createdBy: req.user._id,
-          isAccountOnly: { $ne: true }
-        }).populate('teams', 'name');
+        // Only return players created by this user
+        players = await Player.find({ createdBy: req.user._id, isAccountOnly: { $ne: true } }).populate('teams', 'name');
       } else {
         players = [];
       }
@@ -150,38 +136,34 @@ export const playerController = {
         }
       }
 
-      if (typeof req.body.name === 'string') {
-        const nextName = req.body.name.trim();
-        if (!nextName) {
-          return res.status(400).json({ message: 'Player name is required' });
-        }
-        if (nextName.toLowerCase() !== existing.name.trim().toLowerCase()) {
-          const duplicatePlayer = await Player.findOne({
-            _id: { $ne: existing._id },
-            isAccountOnly: { $ne: true },
-            $expr: {
-              $eq: [
-                { $toLower: { $trim: { input: { $ifNull: ['$name', ''] } } } },
-                nextName.toLowerCase()
-              ]
-            }
-          });
-          if (duplicatePlayer) {
-            return res.status(400).json({ message: 'A player with this name already exists. Please choose a different name.' });
-          }
-        }
-        req.body.name = nextName;
+      const { name, age, role, battingStyle, bowlingStyle } = req.body || {};
+      const update: Record<string, any> = {};
+      if (name !== undefined) update.name = name;
+      if (age !== undefined) update.age = age;
+      if (role !== undefined) update.role = role;
+      if (battingStyle !== undefined) update.battingStyle = battingStyle;
+      if (bowlingStyle !== undefined) update.bowlingStyle = bowlingStyle;
+      if (update.name !== undefined) {
+        const normalizedName = String(update.name).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const duplicate = await Player.findOne({ _id: { $ne: existing._id }, name: { $regex: `^${normalizedName}$`, $options: 'i' }, isAccountOnly: { $ne: true } });
+        if (duplicate) return res.status(409).json({ message: 'A player with this name already exists' });
       }
-
-      const player = await Player.findByIdAndUpdate(
-        req.params.id,
-        { $set: req.body },
-        { new: true, runValidators: true }
-      ).populate('teams', 'name');
-
-      res.json(player);
+      const teamIds = req.body?.teams;
+      if (teamIds !== undefined && (!Array.isArray(teamIds) || teamIds.length > 1)) {
+        return res.status(400).json({ message: 'A player can only belong to one team' });
+      }
+      const player = await withOptionalTransaction(async session => {
+        if (teamIds !== undefined) {
+          const teamId = teamIds.length ? (typeof teamIds[0] === 'string' ? teamIds[0] : teamIds[0]?._id) : null;
+          await setPlayerTeam(req.params.id, teamId, req.user, session);
+        }
+        const options = session ? { new: true, runValidators: true, session } : { new: true, runValidators: true };
+        return Player.findByIdAndUpdate(req.params.id, { $set: update }, options).populate('teams', 'name');
+      });
+      return res.json(player);
     } catch (error: any) {
-      res.status(400).json({ message: error.message || 'Error updating player' });
+      const status = error instanceof RosterValidationError ? error.status : 400;
+      res.status(status).json({ message: error.message || 'Error updating player' });
     }
   },
 
@@ -222,6 +204,7 @@ export const playerController = {
         }
       }
 
+      await Team.updateMany({ members: existing._id }, { $pull: { members: existing._id } });
       await Player.findByIdAndDelete(req.params.id);
       res.json({ message: 'Player deleted successfully' });
     } catch (error: any) {
@@ -238,6 +221,8 @@ export const playerController = {
       if (!player) {
         return res.status(404).json({ message: 'Player not found' });
       }
+
+      if (!player.isAccountOnly) return res.status(400).json({ message: 'Only account users can be promoted to admin' });
 
       // Check if already admin or superadmin
       if (player.userRole === 'admin' || player.userRole === 'superadmin') {
@@ -273,6 +258,8 @@ export const playerController = {
         return res.status(404).json({ message: 'Player not found' });
       }
 
+      if (!player.isAccountOnly) return res.status(400).json({ message: 'Only account users can be demoted from admin' });
+
       // Check if user is admin
       if (player.userRole !== 'admin') {
         return res.status(400).json({ message: 'Player is not an admin' });
@@ -297,35 +284,4 @@ export const playerController = {
     }
   },
 
-  // Update multiple players' teams (when team membership changes)
-  updatePlayerTeams: async (req: Request, res: Response) => {
-    try {
-      const { playerUpdates } = req.body;
-
-      if (!Array.isArray(playerUpdates)) {
-        return res.status(400).json({ message: 'playerUpdates must be an array' });
-      }
-
-      const updatePromises = playerUpdates.map(async (update: { playerId: string; teams: string[] }) => {
-        const { playerId, teams } = update;
-        return Player.findByIdAndUpdate(
-          playerId,
-          { $set: { teams } },
-          { new: true, runValidators: true }
-        ).populate('teams', 'name');
-      });
-
-      const updatedPlayers = await Promise.all(updatePromises);
-
-      // Filter out null results (players not found)
-      const successfulUpdates = updatedPlayers.filter(player => player !== null);
-
-      res.json({
-        message: `Updated ${successfulUpdates.length} players`,
-        players: successfulUpdates
-      });
-    } catch (error: any) {
-      res.status(500).json({ message: error.message || 'Error updating player teams' });
-    }
-  },
 };

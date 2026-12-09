@@ -14,5 +14,7 @@ router.post('/guest-login', authController.guestLogin);
 
 // POST check user by email (for Google login)
 router.post('/check-email', authController.checkUserByEmail);
+router.post('/refresh', authController.refresh);
+router.post('/logout', authController.logout);
 
 export const authRoutes = router;

@@ -17,11 +17,16 @@ connectDB();
 
 // Middleware
 // Enable CORS and explicitly allow Authorization and user-id headers which browsers may otherwise block
+const allowedOrigins = (process.env.CLIENT_ORIGINS || 'http://localhost:3000,http://localhost:5000')
+  .split(',').map(origin => origin.trim()).filter(Boolean);
 app.use(cors({
-  origin: true,
+  origin: (origin, callback) => {
+    if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
+    return callback(new Error('Origin is not allowed by CORS'));
+  },
+  credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'user-id', 'x-user-id'],
-  exposedHeaders: ['Authorization', 'user-id']
+  allowedHeaders: ['Content-Type', 'Authorization']
 }));
 app.use(express.json());
 

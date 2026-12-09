@@ -72,10 +72,7 @@ const playerSchema = new mongoose.Schema<IPlayer>({
     type: Boolean,
     default: false
   },
-  isAccountOnly: {
-    type: Boolean,
-    default: false
-  },
+  isAccountOnly: { type: Boolean, default: false },
   userRole: {
     type: String,
     enum: ['player', 'admin', 'superadmin', 'viewer', 'guest'],

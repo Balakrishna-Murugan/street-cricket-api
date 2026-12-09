@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { Player } from '../models/player.model';
+import { verifyAccessToken } from '../services/authTokenService';
 
 // Extend Request interface to include user
 declare global {
@@ -14,29 +15,20 @@ export const authMiddleware = {
   // Middleware to check if user is authenticated
   requireAuth: async (req: Request, res: Response, next: NextFunction) => {
     try {
-      // For now, we'll accept a user id passed in several possible places (headers, body, query)
-      // In a real app, you'd verify JWT tokens or session cookies
-      const header = req.headers as Record<string, any>;
-      const userId = header['user-id'] || header['userid'] || header['userId'] || header['x-user-id'] || req.body?.userId || req.query?.userId || (header.authorization ? String(header.authorization).replace(/^Bearer\s+/i, '') : undefined);
-
-      console.log('authMiddleware: received userId candidate ->', userId);
-
-      if (!userId) {
-        console.log('authMiddleware: no userId provided');
-        return res.status(401).json({ message: 'Authentication required' });
-      }
-
-      const user = await Player.findById(userId);
-      console.log('authMiddleware: lookup user ->', user ? { _id: user._id.toString(), userRole: user.userRole, username: user.username } : null);
-      if (!user) {
-        console.log('authMiddleware: user not found for id', userId);
-        return res.status(401).json({ message: 'User not found' });
+      const authorization = req.headers.authorization;
+      const match = authorization?.match(/^Bearer\s+([^\s]+)$/i);
+      if (!match) return res.status(401).json({ message: 'Authentication required' });
+      const payload = verifyAccessToken(match[1]);
+      const user = await Player.findById(payload.sub);
+      if (!user) return res.status(401).json({ message: 'Authentication required' });
+      if (user.isGuest && user.guestLimitations?.expiresAt && user.guestLimitations.expiresAt <= new Date()) {
+        return res.status(401).json({ message: 'Guest session expired' });
       }
 
       req.user = user;
       next();
     } catch (error) {
-      res.status(500).json({ message: 'Authentication error' });
+      res.status(401).json({ message: 'Invalid or expired authentication token' });
     }
   },
 
