@@ -10,3 +10,7 @@ services:
         value: production
       - key: MONGODB_URI
         sync: false
+      - key: CLIENT_ORIGINS
+        value: https://street-cricket-client.onrender.com
+      - key: JWT_ACCESS_SECRET
+        sync: false
